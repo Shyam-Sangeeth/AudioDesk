@@ -70,18 +70,16 @@ public sealed class KeepAwakeService : IDisposable
     /// open but silent stream doesn't count).</summary>
     private static bool OthersPlaying(string deviceId)
     {
-        using var enumerator = new MMDeviceEnumerator();
-        using var device = enumerator.GetDevice(deviceId);
-        var sessions = device.AudioSessionManager.Sessions;
         uint self = (uint)Environment.ProcessId;
-        for (int i = 0; i < sessions.Count; i++)
+        bool playing = false;
+        // Runs twice a second, so it uses AudioSessions, which releases its COM objects at once.
+        AudioSessions.ForEach(deviceId, session =>
         {
-            var session = sessions[i];
-            if (session.GetProcessID != self && session.State == AudioSessionState.AudioSessionStateActive &&
-                session.AudioMeterInformation.MasterPeakValue > AudiblePeak)
-                return true;
-        }
-        return false;
+            if (!playing && session.ProcessId != self && session.State == AudioSessionState.AudioSessionStateActive &&
+                session.Peak > AudiblePeak)
+                playing = true;
+        });
+        return playing;
     }
 
     /// <summary>Plays noise on exactly these devices (device id → level in dBFS).</summary>
@@ -211,7 +209,9 @@ public sealed class KeepAwakeService : IDisposable
             try
             {
                 // Use the device's own shared-mode format (always 32-bit float), so Windows plays it without conversion.
-                var noise = new NoiseProvider(device.AudioClient.MixFormat, amplitude);
+                WaveFormat format;
+                using (var client = device.AudioClient) format = client.MixFormat;
+                var noise = new NoiseProvider(format, amplitude);
                 output = new WasapiOut(device, AudioClientShareMode.Shared, true, 200);
                 var player = new Player(device, output, noise);
                 output.PlaybackStopped += (_, _) =>

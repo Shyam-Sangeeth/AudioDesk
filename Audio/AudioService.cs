@@ -193,7 +193,7 @@ public sealed class AudioService : IDisposable
         var sessions = new Dictionary<uint, bool>();  // pid → playing
         var outputDevices = new Dictionary<uint, HashSet<string>>();
 
-        ForEachSession(DataFlow.Render, (deviceId, pid, session) =>
+        ForEachSession((deviceId, pid, session) =>
         {
             bool active = session.State == AudioSessionState.AudioSessionStateActive;
             sessions[pid] = sessions.GetValueOrDefault(pid) || active;
@@ -248,40 +248,33 @@ public sealed class AudioService : IDisposable
     /// </summary>
     public void SetSessionVolumes(Func<string, uint, (float Volume, bool Muted)?> level)
     {
-        ForEachSession(DataFlow.Render, (deviceId, pid, session) =>
+        ForEachSession((deviceId, pid, session) =>
         {
             if (level(deviceId, pid) is not { } target) return;
-            session.SimpleAudioVolume.Volume = Math.Clamp(target.Volume, 0f, 1f);
-            session.SimpleAudioVolume.Mute = target.Muted;
+            session.SetVolume(Math.Clamp(target.Volume, 0f, 1f), target.Muted);
         });
     }
 
-    /// <summary>Visits every audio session on the active devices. Safe on any thread (uses its own enumerator).</summary>
-    private static void ForEachSession(DataFlow flow, Action<string, uint, AudioSessionControl> action)
+    /// <summary>
+    /// Visits every app's playback session on the active devices. Safe on any thread. Runs every 1.5 s, so it uses
+    /// <see cref="AudioSessions"/>, which releases its COM objects at once (NAudio's leave native memory behind).
+    /// </summary>
+    private static void ForEachSession(Action<string, uint, AudioSession> action)
     {
-        using var enumerator = new MMDeviceEnumerator();
-        foreach (var device in enumerator.EnumerateAudioEndPoints(flow, DeviceState.Active))
+        foreach (string deviceId in AudioSessions.ActiveOutputs())
         {
-            using (device)
+            try
             {
-                try
+                AudioSessions.ForEach(deviceId, session =>
                 {
-                    string deviceId = device.ID;
-                    var manager = device.AudioSessionManager;
-                    manager.RefreshSessions();
-                    var list = manager.Sessions;
-                    for (int i = 0; i < list.Count; i++)
-                    {
-                        var session = list[i];
-                        if (session.IsSystemSoundsSession) continue;
-                        uint pid = session.GetProcessID;
-                        if (pid != 0) action(deviceId, pid, session);
-                    }
-                }
-                catch
-                {
-                    // Some drivers refuse session enumeration; skip that device.
-                }
+                    if (session.IsSystemSounds) return;
+                    uint pid = session.ProcessId;
+                    if (pid != 0) action(deviceId, pid, session);
+                });
+            }
+            catch
+            {
+                // Some drivers refuse session enumeration; skip that device.
             }
         }
     }
@@ -307,7 +300,8 @@ public sealed class AudioService : IDisposable
 
         try
         {
-            var mix = device.AudioClient.MixFormat;
+            using var client = device.AudioClient; // a new COM object each time: release it
+            var mix = client.MixFormat;
             channels = mix.Channels;
             rate = mix.SampleRate;
         }

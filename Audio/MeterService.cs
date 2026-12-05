@@ -1,5 +1,4 @@
 using AudioDesk.Mixer;
-using NAudio.CoreAudioApi;
 
 namespace AudioDesk.Audio;
 
@@ -124,39 +123,45 @@ public sealed class MeterService : IDisposable
         private const float Heard = 0.0005f; // about -66 dB; speakers an app doesn't feed read exactly 0
         private const long HoldMs = 5000;
 
-        private readonly List<MMDevice> _devices = [];
-        private readonly List<(Channel Channel, AudioMeterInformation Meter)> _meters = [];
-        private readonly List<(Channel Channel, uint Pid, int Speakers, AudioMeterInformation Meter)> _surround = [];
+        // Rebuilt every second, so it uses AudioSessions, whose COM objects are released at once (NAudio's aren't).
+        private readonly List<AudioSession> _sessions = [];
+        private readonly List<(Channel Channel, AudioSession Meter)> _meters = [];
+        private readonly List<(Channel Channel, uint Pid, int Speakers, AudioSession Meter)> _surround = [];
         private readonly Dictionary<(Channel, uint), long[]> _lastHeard = [];
+        private readonly float[] _peaks = new float[32];
 
         public void Rebuild(IReadOnlyDictionary<uint, Channel>? map)
         {
             Clear();
             if (map == null) return;
 
-            using var enumerator = new MMDeviceEnumerator();
-            foreach (var device in enumerator.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active))
+            foreach (string deviceId in AudioSessions.ActiveOutputs())
             {
+                List<AudioSession> sessions = [];
                 try
                 {
-                    _devices.Add(device);
                     // Per-app meters see each stream in the device's own speaker layout, after any per-stream effect.
                     // An effect like the Dolby upmixer spreads stereo over all speakers, so skip those devices.
-                    int speakers = device.AudioMeterInformation.PeakValues.Count;
-                    bool readLayouts = speakers > 2 && !AudioEffects.MayUpmix(device.ID);
-                    var sessions = device.AudioSessionManager.Sessions;
-                    for (int i = 0; i < sessions.Count; i++)
+                    int speakers = AudioSessions.MeterChannels(deviceId);
+                    bool readLayouts = speakers > 2 && !AudioEffects.MayUpmix(deviceId);
+                    sessions = AudioSessions.Read(deviceId);
+                    foreach (var session in sessions)
                     {
-                        var session = sessions[i];
-                        uint pid = session.GetProcessID;
+                        uint pid = session.ProcessId;
                         if (!map.TryGetValue(pid, out var channel)) continue;
-                        _meters.Add((channel, session.AudioMeterInformation));
-                        if (readLayouts) _surround.Add((channel, pid, speakers, session.AudioMeterInformation));
+                        _sessions.Add(session);
+                        _meters.Add((channel, session));
+                        if (readLayouts) _surround.Add((channel, pid, speakers, session));
                     }
                 }
                 catch
                 {
                     // An endpoint throwing (COMException etc.) must not abort the whole rebuild.
+                }
+                finally
+                {
+                    foreach (var session in sessions)
+                        if (!_sessions.Contains(session)) session.Dispose();
                 }
             }
 
@@ -169,7 +174,7 @@ public sealed class MeterService : IDisposable
         {
             var peaks = new Dictionary<Channel, float>();
             foreach (var (channel, meter) in _meters)
-                peaks[channel] = Math.Max(peaks.GetValueOrDefault(channel), meter.MasterPeakValue);
+                peaks[channel] = Math.Max(peaks.GetValueOrDefault(channel), meter.Peak);
             return peaks;
         }
 
@@ -183,9 +188,9 @@ public sealed class MeterService : IDisposable
                 try
                 {
                     // A stream that was closed reports no channels until the next rebuild drops it.
-                    var peaks = meter.PeakValues;
-                    for (int i = 0; i < Math.Min(peaks.Count, heard.Length); i++)
-                        if (peaks[i] > Heard) heard[i] = now;
+                    int count = meter.ReadChannelPeaks(_peaks);
+                    for (int i = 0; i < Math.Min(count, heard.Length); i++)
+                        if (_peaks[i] > Heard) heard[i] = now;
                 }
                 catch { }
             }
@@ -220,11 +225,11 @@ public sealed class MeterService : IDisposable
         {
             _meters.Clear();
             _surround.Clear();
-            foreach (var device in _devices)
+            foreach (var session in _sessions)
             {
-                try { device.Dispose(); } catch { }
+                try { session.Dispose(); } catch { }
             }
-            _devices.Clear();
+            _sessions.Clear();
         }
     }
 }

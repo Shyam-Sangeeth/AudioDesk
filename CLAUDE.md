@@ -23,9 +23,10 @@ A running AudioDesk locks its files: `AudioDesk.exe --exit` closes it (and waits
 
 - `Mixer/ChannelManager.cs`: the core. Channels, routing enforcement (a 1.5 s scan), through-Sonar, profiles
   (Sonar, Headset, Home Theater), keep awake, and the settings file (`MixerConfig`, `%APPDATA%\AudioDesk\mixer.json`).
-- `Audio/`: `AudioService` (device cache, sessions, formats), `SonarClient` (Sonar's local web server: device, presets,
-  volume and mute per Sonar channel), `Interop` (undocumented `IPolicyConfig` / `IAudioPolicyConfigFactory`),
-  `MeterService`, `KeepAwakeService`, `AudioEffects`.
+- `Audio/`: `AudioService` (device cache, sessions, formats), `AudioSessions` (app sessions read through raw COM,
+  released at once), `SonarClient` (Sonar's local web server: device, presets, volume and mute per Sonar channel),
+  `Interop` (undocumented `IPolicyConfig` / `IAudioPolicyConfigFactory`), `MeterService`, `KeepAwakeService`,
+  `AudioEffects`.
 - `LocalApi.cs`: named pipe `AudioDesk.Api` (JSON lines), used by Knob Hub's AudioDesk app and other apps on the
   PC. Started and stopped by the
   **Knob support** setting (`MixerConfig.LocalApiEnabled`).
@@ -41,6 +42,10 @@ A running AudioDesk locks its files: `AudioDesk.exe --exit` closes it (and waits
 - **Keep slow audio work off the UI thread.** Default-device switches, session scans and device reads run on workers
   (`SwitchInBackground`, `SetDefaultInBackground`, the device cache); the UI reads the cache. The user noticed 2 s
   freezes before this.
+- **Use `AudioSessions`, not NAudio's session classes, in anything that repeats** (the 1.5 s scan, keep-awake
+  checks, meters). NAudio leaves its COM objects for the garbage collector, which AudioDesk rarely triggers, and its
+  `RefreshSessions()` leaks; 1.0.6 grew to 3.6 GB of native memory in four days. Dispose NAudio's `AudioClient`
+  and other COM wrappers too.
 - **Keep `RenderMode.SoftwareOnly`.** WPF's GPU path draws a blank white window on the development PC.
 - **The local API is a contract** with Knob Hub's AudioDesk app (`KnobHub` repo, `hub/Plugins/AudioDesk`) and with
   other apps on the PC (one relies on Media's volume, mute, device and Sonar, and the `profiles` devices). Keep it
