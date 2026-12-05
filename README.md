@@ -399,6 +399,10 @@ Microphone** (**User Settings → Voice & Video**).
 - **No freezing:** switching a default device can take a couple of seconds while the device restarts (an
   S/PDIF output with Dolby encoding also restarts its encoder). Switches, session scans and device reads run on
   worker threads. The window reads devices from a cache that refreshes when Windows reports a change.
+- **Steady memory:** the session scan, the keep-awake checks and the level meters run all the time, so they read
+  audio sessions straight through Windows' audio interfaces and release each object as soon as it's read. AudioDesk
+  stays at roughly 120 to 170 MB. (Up to 1.0.6 it left those objects for .NET's garbage collector, and memory could
+  climb to several GB over a few days.)
 - **Rendering:** the window uses WPF's software renderer, because GPU rendering drew a blank window on the
   development PC.
 
@@ -456,6 +460,7 @@ The full message shapes are in the doc comment of `LocalApi.cs`.
 | An app isn't listed | It appears once it plays sound. Voice apps (Discord, Teams…) are never listed: they're left to Sonar. |
 | The start of sounds is cut off on a receiver/soundbar | Turn on [Keep device awake](#keep-device-awake) for that device. |
 | A bitstream/passthrough player can't open the device | Turn off Keep device awake for that device while you use the player. |
+| AudioDesk uses gigabytes of memory | Versions up to 1.0.6 did after running for a few days. Update to 1.0.7 or later (**Settings → Updates**). |
 | Tray icon missing | It's in the hidden-icons area (**^**). Drag it onto the taskbar. |
 | The installer says an earlier AudioDesk is installed for your account | Versions 1.0.0 and 1.0.1 installed per user. Uninstall that copy (Settings → Apps → AudioDesk), then run the installer again. |
 | The knob says AudioDesk isn't running, but it is | Turn on **Knob support** in the Settings tab. |
@@ -528,7 +533,8 @@ AudioDesk/
 ├─ IconHelper.cs            App icon and app-icon lookup
 ├─ Converters.cs            XAML helpers (popup placement, placeholder text, inverse bool)
 ├─ Audio/
-│  ├─ AudioService.cs       Devices (cached), formats, audio sessions, session/device volume
+│  ├─ AudioService.cs       Devices (cached), formats, apps with audio, per-app volume
+│  ├─ AudioSessions.cs      Reads app audio sessions through Windows' COM interfaces, releasing each object at once
 │  ├─ KeepAwakeService.cs   Quiet noise streams that keep receivers/soundbars awake
 │  ├─ MeterService.cs       Live per-channel level meters and per-app speaker tags (background thread)
 │  ├─ SonarClient.cs        Sonar's local web server: each Sonar channel's device, presets, volume and mute
